@@ -136,6 +136,22 @@ impl PathIndex {
         dates
     }
 
+    /// Archived ISO dates for every region at once, keyed `{country}/{subdivision}`.
+    /// One pass over the index instead of one `archived_dates` call per region.
+    pub async fn all_archived_dates(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let entries = self.entries.read().await;
+        let mut regions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for key in entries.keys() {
+            if let Some((country, subdivision, date)) = crate::api::parse_archive_path(key) {
+                regions
+                    .entry(format!("{}/{}", country, subdivision))
+                    .or_default()
+                    .insert(date);
+            }
+        }
+        regions
+    }
+
     /// Return all entries as a map (for the /path-index API).
     pub async fn dump(&self) -> BTreeMap<String, IndexEntry> {
         let entries = self.entries.read().await;
@@ -159,5 +175,35 @@ impl PathIndex {
         tokio::fs::rename(&tmp, &self.path).await?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn all_archived_dates_matches_the_per_region_lookup() {
+        let dir = std::env::temp_dir().join(format!("wesense-index-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let index = PathIndex::load(&dir).await.unwrap();
+        for p in [
+            "nz/wgn/2026/03/01/readings.parquet",
+            "nz/wgn/2026/03/02/readings.parquet",
+            "au/nsw/2026/03/01/readings.parquet",
+            "_sync/index.json",
+            "nz/wgn/not/a/date/readings.parquet",
+        ] {
+            index.insert(p, "h".into(), 1).await.unwrap();
+        }
+
+        let all = index.all_archived_dates().await;
+        assert_eq!(all.len(), 2, "only real region/date paths count: {:?}", all);
+        for (region, dates) in &all {
+            let (country, subdivision) = region.split_once('/').unwrap();
+            assert_eq!(dates, &index.archived_dates(country, subdivision).await);
+        }
+        assert_eq!(all["nz/wgn"].len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

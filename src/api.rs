@@ -77,6 +77,7 @@ pub fn router(state: Arc<AppState>) -> axum::Router {
         .route("/blobs/{*path}", head(head_blob))
         .route("/list/", get(list_root))
         .route("/list/{*path}", get(list_dir))
+        .route("/archived-dates", get(all_archived_dates))
         .route(
             "/archived-dates/{country}/{subdivision}",
             get(archived_dates),
@@ -194,6 +195,14 @@ async fn archived_dates(
 ) -> Json<Vec<String>> {
     let dates = state.index.archived_dates(&country, &subdivision).await;
     Json(dates.into_iter().collect())
+}
+
+/// GET /archived-dates — archived dates for every region, keyed `{country}/{subdivision}`.
+async fn all_archived_dates(
+    State(state): State<Arc<AppState>>,
+) -> Json<std::collections::BTreeMap<String, Vec<String>>> {
+    let all = state.index.all_archived_dates().await;
+    Json(all.into_iter().map(|(r, d)| (r, d.into_iter().collect())).collect())
 }
 
 /// GET /status — Node status information with replication stats.
