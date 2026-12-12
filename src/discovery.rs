@@ -114,9 +114,16 @@ async fn discover_peers(
             if !addr_str.is_empty() {
                 let port = node["iroh_quic_port"].as_u64().unwrap_or(4401) as u16;
                 // iroh_address is an IP or a DNS name (e.g. station2.wesense.earth).
-                match tokio::net::lookup_host((addr_str, port)).await {
+                // Registry entries are peer-controlled, so bound the lookup.
+                let lookup = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    tokio::net::lookup_host((addr_str, port)),
+                )
+                .await
+                .unwrap_or_else(|_| Err(std::io::Error::other("DNS lookup timed out")));
+                match lookup {
                     Ok(addrs) => {
-                        for sock_addr in addrs {
+                        for sock_addr in addrs.take(4) {
                             endpoint_addr = endpoint_addr.with_ip_addr(sock_addr);
                             has_address = true;
                             debug!(
