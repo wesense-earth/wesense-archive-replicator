@@ -113,15 +113,25 @@ async fn discover_peers(
         if let Some(addr_str) = node["iroh_address"].as_str() {
             if !addr_str.is_empty() {
                 let port = node["iroh_quic_port"].as_u64().unwrap_or(4401) as u16;
-                if let Ok(ip) = addr_str.parse::<std::net::IpAddr>() {
-                    let sock_addr = SocketAddr::new(ip, port);
-                    endpoint_addr = endpoint_addr.with_ip_addr(sock_addr);
-                    has_address = true;
-                    debug!(
+                // iroh_address is an IP or a DNS name (e.g. station2.wesense.earth).
+                match tokio::net::lookup_host((addr_str, port)).await {
+                    Ok(addrs) => {
+                        for sock_addr in addrs {
+                            endpoint_addr = endpoint_addr.with_ip_addr(sock_addr);
+                            has_address = true;
+                            debug!(
+                                peer = %&node_id[..16.min(node_id.len())],
+                                address = %sock_addr,
+                                "Discovered peer with direct address"
+                            );
+                        }
+                    }
+                    Err(e) => warn!(
                         peer = %&node_id[..16.min(node_id.len())],
-                        address = %sock_addr,
-                        "Discovered peer with direct address"
-                    );
+                        address = addr_str,
+                        error = %e,
+                        "Could not resolve peer iroh_address"
+                    ),
                 }
             }
         }
