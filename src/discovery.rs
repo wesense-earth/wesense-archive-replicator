@@ -1,5 +1,6 @@
 //! OrbitDB-based peer discovery — register this node and discover peers.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -95,7 +96,9 @@ async fn discover_peers(
     let mut peers = Vec::new();
     let mut peer_ids_to_join = Vec::new();
 
-    for node in &nodes {
+    let mut resolved = resolve_addresses(&nodes).await;
+
+    for (index, node) in nodes.iter().enumerate() {
         let node_id = match node["iroh_node_id"].as_str() {
             Some(id) if !id.is_empty() && id != own_node_id => id,
             _ => continue,
@@ -110,37 +113,25 @@ async fn discover_peers(
         let mut endpoint_addr = EndpointAddr::new(pk);
         let mut has_address = false;
 
-        if let Some(addr_str) = node["iroh_address"].as_str() {
-            if !addr_str.is_empty() {
-                let port = node["iroh_quic_port"].as_u64().unwrap_or(4401) as u16;
-                // iroh_address is an IP or a DNS name (e.g. station2.wesense.earth).
-                // Registry entries are peer-controlled, so bound the lookup.
-                let lookup = tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
-                    tokio::net::lookup_host((addr_str, port)),
-                )
-                .await
-                .unwrap_or_else(|_| Err(std::io::Error::other("DNS lookup timed out")));
-                match lookup {
-                    Ok(addrs) => {
-                        for sock_addr in addrs.take(4) {
-                            endpoint_addr = endpoint_addr.with_ip_addr(sock_addr);
-                            has_address = true;
-                            debug!(
-                                peer = %&node_id[..16.min(node_id.len())],
-                                address = %sock_addr,
-                                "Discovered peer with direct address"
-                            );
-                        }
-                    }
-                    Err(e) => warn!(
+        match resolved.remove(&index) {
+            Some(Ok(addrs)) => {
+                for sock_addr in addrs {
+                    endpoint_addr = endpoint_addr.with_ip_addr(sock_addr);
+                    has_address = true;
+                    debug!(
                         peer = %&node_id[..16.min(node_id.len())],
-                        address = addr_str,
-                        error = %e,
-                        "Could not resolve peer iroh_address"
-                    ),
+                        address = %sock_addr,
+                        "Discovered peer with direct address"
+                    );
                 }
             }
+            Some(Err(e)) => warn!(
+                peer = %&node_id[..16.min(node_id.len())],
+                address = node["iroh_address"].as_str().unwrap_or_default(),
+                error = %e,
+                "Could not resolve peer iroh_address"
+            ),
+            None => {}
         }
 
         peers.push(DiscoveredPeer {
@@ -180,6 +171,58 @@ async fn discover_peers(
     }
 
     Ok(peers)
+}
+
+// Registry entries are writable by any peer, so discovery is bounded however many
+// names it holds: per name, per pass, and in lookups running at once.
+const LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+const PASS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const CONCURRENT_LOOKUPS: usize = 32;
+const ADDRESSES_PER_PEER: usize = 4;
+
+/// Resolve every node's `iroh_address` (IP or DNS name) in parallel, keyed by its
+/// position in `nodes`. Names not resolved within the pass are logged and left out.
+async fn resolve_addresses(
+    nodes: &[serde_json::Value],
+) -> HashMap<usize, std::io::Result<Vec<SocketAddr>>> {
+    let limit = Arc::new(tokio::sync::Semaphore::new(CONCURRENT_LOOKUPS));
+    let mut lookups = tokio::task::JoinSet::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(address) = node["iroh_address"].as_str().filter(|a| !a.is_empty()) else {
+            continue;
+        };
+        let address = address.to_string();
+        let port = node["iroh_quic_port"].as_u64().unwrap_or(4401) as u16;
+        let limit = limit.clone();
+        lookups.spawn(async move {
+            let _permit = limit.acquire_owned().await;
+            let result = tokio::time::timeout(
+                LOOKUP_TIMEOUT,
+                tokio::net::lookup_host((address.as_str(), port)),
+            )
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::other("DNS lookup timed out")))
+            .map(|addrs| addrs.take(ADDRESSES_PER_PEER).collect());
+            (index, result)
+        });
+    }
+
+    let mut resolved = HashMap::new();
+    let total = lookups.len();
+    let collect = async {
+        while let Some(joined) = lookups.join_next().await {
+            if let Ok((index, result)) = joined {
+                resolved.insert(index, result);
+            }
+        }
+    };
+    if tokio::time::timeout(PASS_TIMEOUT, collect).await.is_err() {
+        warn!(
+            resolved = resolved.len(),
+            total, "Peer address lookups hit the pass time limit; the rest are skipped"
+        );
+    }
+    resolved
 }
 
 /// Register this node's guardian scope in OrbitDB.
@@ -436,4 +479,22 @@ pub fn spawn_discovery_loop(
     });
 
     discovered_peers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn resolves_ips_and_names_by_node_position() {
+        let nodes = vec![
+            serde_json::json!({"iroh_address": "127.0.0.1", "iroh_quic_port": 4500}),
+            serde_json::json!({"ingester_id": "no-address"}),
+            serde_json::json!({"iroh_address": "localhost"}),
+        ];
+        let resolved = resolve_addresses(&nodes).await;
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[&0].as_ref().unwrap(), &vec!["127.0.0.1:4500".parse().unwrap()]);
+        assert!(resolved[&2].as_ref().unwrap().iter().all(|a| a.ip().is_loopback() && a.port() == 4401));
+    }
 }
