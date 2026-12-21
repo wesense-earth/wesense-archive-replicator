@@ -9,9 +9,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bytes::Bytes;
-use iroh_gossip::api::{Event, GossipSender};
-use iroh_gossip::net::Gossip;
-use iroh_gossip::TopicId;
+use iroh_gossip::{Event, Gossip, GossipReceiver, GossipSender, TopicId};
 use n0_future::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, RwLock};
@@ -311,7 +309,7 @@ impl GossipHandle {
     /// Receive loop — processes gossip messages.
     async fn receive_loop(
         &self,
-        mut receiver: iroh_gossip::api::GossipReceiver,
+        mut receiver: GossipReceiver,
     ) {
         while let Some(event) = receiver.next().await {
             match event {
@@ -572,6 +570,9 @@ impl GossipHandle {
                 }
                 Ok(Event::Lagged) => {
                     warn!("Gossip receiver lagged — missed messages");
+                }
+                Ok(other) => {
+                    warn!(event = ?other, "Unhandled gossip event");
                 }
                 Err(e) => {
                     warn!(error = %e, "Gossip receive error");

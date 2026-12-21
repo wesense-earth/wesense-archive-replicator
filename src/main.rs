@@ -11,7 +11,7 @@ mod index;
 mod replicator;
 mod store;
 
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use iroh::protocol::Router;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey};
 use iroh_blobs::BlobsProtocol;
-use iroh_gossip::net::Gossip;
+use iroh_gossip::Gossip;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -234,14 +234,14 @@ async fn main() -> Result<()> {
 
             info!(addr = %addr, node_id = %node_id_str, "Sidecar ready (HTTPS)");
 
-            let handle = axum_server::Handle::new();
+            let handle = axum_server::Handle::<SocketAddr>::new();
             let shutdown_handle = handle.clone();
             tokio::spawn(async move {
                 shutdown_signal().await;
                 shutdown_handle.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
             });
 
-            axum_server::bind_rustls(addr.parse()?, tls_config)
+            axum_server::bind_rustls(addr.parse::<SocketAddr>()?, tls_config)
                 .handle(handle)
                 .serve(app.into_make_service())
                 .await
