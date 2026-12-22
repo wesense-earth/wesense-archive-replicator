@@ -6,8 +6,8 @@ description = "WeSense archive replicator — BLAKE3 blob store + P2P gossip rep
 
 [dependencies]
 iroh = "1"
-iroh-blobs = { version = "0.104", features = ["fs-store"] }
-iroh-gossip = "0.101"
+iroh-blobs = { version = "0.105", features = ["fs-store"] }
+iroh-gossip = "0.103"
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -22,6 +22,6 @@ hex = "0.4"
 rand = "0.10"
 reqwest = { version = "0.13", features = ["json"] }
 chrono = { version = "0.4", features = ["serde"] }
-axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", features = ["ring"] }
 rustls-pemfile = "2"
