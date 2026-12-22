@@ -264,16 +264,12 @@ async fn main() -> Result<()> {
 
     info!("Sidecar shutting down");
 
-    // Stop accepting P2P connections, then close the blob store. The store commits
-    // to disk in the background, so skipping this loses recently written blobs.
-    if let Err(e) = router.shutdown().await {
-        warn!(error = %e, "Router did not shut down cleanly");
-    }
-    blob_store
-        .inner()
+    // Shutting the router down also closes the blob store, which commits to disk
+    // in the background, so a second close here would only fail.
+    router
         .shutdown()
         .await
-        .context("Failed to close the blob store")?;
+        .context("Router did not shut down cleanly")?;
     info!("Blob store closed");
     Ok(())
 }
