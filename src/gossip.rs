@@ -17,6 +17,7 @@ use tracing::{debug, info, warn};
 
 use crate::api::parse_archive_path;
 use crate::config::Config;
+use crate::delta::Differing;
 use crate::index::PathIndex;
 use crate::store::BlobStore;
 
@@ -68,6 +69,7 @@ pub struct GossipHandle {
     index: Option<Arc<PathIndex>>,
     store: Option<Arc<BlobStore>>,
     config: Option<Arc<Config>>,
+    differing: Arc<Differing>,
 }
 
 impl GossipHandle {
@@ -97,6 +99,7 @@ impl GossipHandle {
             index: None,
             store: None,
             config: None,
+            differing: Arc::default(),
         }
     }
 
@@ -113,6 +116,11 @@ impl GossipHandle {
     /// Set config for store scope checks during catch-up.
     pub fn set_config(&mut self, config: Arc<Config>) {
         self.config = Some(config);
+    }
+
+    /// Where to note readings files that a peer holds in another version.
+    pub fn set_differing(&mut self, differing: Arc<Differing>) {
+        self.differing = differing;
     }
 
     /// Number of currently connected gossip peers.
@@ -349,6 +357,19 @@ impl GossipHandle {
                                             gm.path.clone()
                                         };
 
+                                        // Noted here, not queued: the queue is full of
+                                        // downloads for as long as a station is catching up
+                                        if let Some(index) = &self.index {
+                                            if let Some(held) = index.get(&path).await {
+                                                if !path.starts_with("_classifications/") {
+                                                    self.differing
+                                                        .note(&path, &gm.node_id, &held.hash, &gm.hash)
+                                                        .await;
+                                                    continue;
+                                                }
+                                            }
+                                        }
+
                                         let req = FetchRequest {
                                             hash: gm.hash.clone(),
                                             path,
@@ -385,6 +406,7 @@ impl GossipHandle {
                                     let index = self.index.clone();
                                     let store = self.store.clone();
                                     let config = self.config.clone();
+                                    let differing = self.differing.clone();
                                     let fetch_tx = self.fetch_tx.clone();
                                     let _self_node_id = self.node_id.clone();
 
@@ -458,6 +480,14 @@ impl GossipHandle {
                                         let mut skipped_scope = 0u64;
                                         let mut skipped_existing = 0u64;
 
+                                        // All differences first: queueing downloads below
+                                        // blocks for as long as the downloads take
+                                        for (path, entry) in &peer_entries {
+                                            if let Some(held) = index.get(path).await {
+                                                differing.note(path, &node_id, &held.hash, &entry.hash).await;
+                                            }
+                                        }
+
                                         for (path, entry) in &peer_entries {
                                             if path.starts_with("_sync/") {
                                                 continue;
@@ -488,12 +518,7 @@ impl GossipHandle {
                                                     continue;
                                                 }
 
-                                                // A differing readings file goes on to the
-                                                // replicator, which notes it for the broker
-                                                if index.get(path).await.is_some_and(|held| {
-                                                    held.hash == entry.hash
-                                                        || !crate::delta::is_readings_path(path)
-                                                }) {
+                                                if index.exists(path).await {
                                                     skipped_existing += 1;
                                                     continue;
                                                 }
