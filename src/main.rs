@@ -166,6 +166,8 @@ async fn main() -> Result<()> {
     gossip_handle.set_index(Arc::clone(&index));
     gossip_handle.set_store(Arc::clone(&blob_store));
     gossip_handle.set_config(Arc::clone(&config));
+    let differing = Arc::new(delta::Differing::default());
+    gossip_handle.set_differing(Arc::clone(&differing));
     let gossip_handle = Arc::new(gossip_handle);
 
     // 9. Wire protocols into the router
@@ -178,7 +180,6 @@ async fn main() -> Result<()> {
         config.broker_url.clone(),
         discovery::build_http_client(&config).await?,
     ));
-    let differing = Arc::new(delta::Differing::default());
     let endpoint_for_delta = endpoint.clone();
     let router = Router::builder(endpoint)
         .accept(delta::ALPN, delta::DeltaProtocol { broker })
@@ -202,7 +203,6 @@ async fn main() -> Result<()> {
         Arc::clone(&index),
         Arc::clone(&config),
         Arc::clone(&stats),
-        Arc::clone(&differing),
     );
     tokio::spawn(replicator.run(fetch_rx));
 

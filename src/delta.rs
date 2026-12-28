@@ -31,6 +31,15 @@ const MAX_RESPONSE: usize = 64 * 1024 * 1024;
 pub struct Differing(RwLock<HashMap<String, HashMap<String, String>>>);
 
 impl Differing {
+    /// A peer has `theirs` at a path we hold as `ours`. A different version of a
+    /// readings file is not copied over ours: the storage broker fetches the readings
+    /// we lack.
+    pub async fn note(&self, path: &str, peer: &str, ours: &str, theirs: &str) {
+        if is_readings_path(path) {
+            self.record(path, peer, (ours != theirs).then_some(theirs)).await;
+        }
+    }
+
     /// `theirs` is the peer's hash if it differs from ours, None if it now matches.
     pub async fn record(&self, path: &str, peer: &str, theirs: Option<&str>) {
         let mut map = self.0.write().await;

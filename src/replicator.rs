@@ -14,7 +14,6 @@ use tokio::sync::{mpsc, RwLock};
 use tracing::{debug, error, info};
 
 use crate::config::Config;
-use crate::delta::Differing;
 use crate::gossip::FetchRequest;
 use crate::index::PathIndex;
 use crate::store::BlobStore;
@@ -92,7 +91,6 @@ pub struct Replicator {
     index: Arc<PathIndex>,
     config: Arc<Config>,
     stats: Arc<ReplicationStats>,
-    differing: Arc<Differing>,
 }
 
 impl Replicator {
@@ -102,7 +100,6 @@ impl Replicator {
         index: Arc<PathIndex>,
         config: Arc<Config>,
         stats: Arc<ReplicationStats>,
-        differing: Arc<Differing>,
     ) -> Self {
         Self {
             downloader,
@@ -110,7 +107,6 @@ impl Replicator {
             index,
             config,
             stats,
-            differing,
         }
     }
 
@@ -148,15 +144,7 @@ impl Replicator {
         }
 
         // 2. Check if already in index (skip for internal blobs — they change each cycle)
-        // A different version of a readings file is not copied over ours: the storage
-        // broker fetches the readings we lack (see delta.rs)
-        if let (false, Some(held)) = (is_internal, self.index.get(&req.path).await) {
-            if crate::delta::is_readings_path(&req.path) {
-                let theirs = (held.hash != req.hash).then_some(req.hash.as_str());
-                self.differing
-                    .record(&req.path, &req.source_node, theirs)
-                    .await;
-            }
+        if !is_internal && self.index.exists(&req.path).await {
             debug!(path = %req.path, "Archive already exists, skipping");
             self.stats
                 .skipped_existing
