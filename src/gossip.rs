@@ -488,7 +488,12 @@ impl GossipHandle {
                                                     continue;
                                                 }
 
-                                                if index.exists(path).await {
+                                                // A differing readings file goes on to the
+                                                // replicator, which notes it for the broker
+                                                if index.get(path).await.is_some_and(|held| {
+                                                    held.hash == entry.hash
+                                                        || !crate::delta::is_readings_path(path)
+                                                }) {
                                                     skipped_existing += 1;
                                                     continue;
                                                 }

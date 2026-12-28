@@ -285,7 +285,7 @@ const PROXY_REPLICATOR_PORT: u16 = 4400;
 
 /// HTTP client for OrbitDB and the LAN proxy. With TLS it trusts only the
 /// deployment CA, since it talks only to WeSense services.
-async fn build_http_client(config: &Config) -> Result<reqwest::Client> {
+pub(crate) async fn build_http_client(config: &Config) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder();
 
     if let Some(ref proxy) = config.wesense_proxy {

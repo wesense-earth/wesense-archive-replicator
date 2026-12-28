@@ -18,12 +18,14 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, head, put};
+use axum::routing::{get, head, post, put};
 use axum::Json;
+use iroh::{Endpoint, PublicKey};
 use serde::{Deserialize, Serialize};
 use tracing::error;
 
 use crate::config::Config;
+use crate::delta::{self, is_readings_path, Differing};
 use crate::gossip::GossipHandle;
 use crate::index::PathIndex;
 use crate::replicator::ReplicationStats;
@@ -37,6 +39,54 @@ pub struct AppState {
     pub node_id: String,
     pub config: Arc<Config>,
     pub stats: Arc<ReplicationStats>,
+    pub differing: Arc<Differing>,
+    pub endpoint: Endpoint,
+}
+
+/// A peer's version of a readings file that differs from ours.
+#[derive(Serialize)]
+struct DifferingResponse {
+    path: String,
+    peer: String,
+    theirs: String,
+    ours: String,
+}
+
+#[derive(Deserialize)]
+struct PeerQuery {
+    peer: String,
+}
+
+/// GET /differing — readings files a peer holds in another version.
+async fn differing(State(state): State<Arc<AppState>>) -> Json<Vec<DifferingResponse>> {
+    let mut out = Vec::new();
+    for (path, peer, theirs) in state.differing.all().await {
+        if let Some(entry) = state.index.get(&path).await {
+            if entry.hash != theirs {
+                out.push(DifferingResponse { path, peer, theirs, ours: entry.hash });
+            }
+        }
+    }
+    Json(out)
+}
+
+/// POST /delta/{path}?peer= — the peer's rows whose hashes are not in the body.
+async fn fetch_delta(
+    State(state): State<Arc<AppState>>,
+    Path(path): Path<String>,
+    Query(query): Query<PeerQuery>,
+    held: Bytes,
+) -> Response {
+    let Ok(peer) = query.peer.parse::<PublicKey>() else {
+        return (StatusCode::BAD_REQUEST, "Invalid peer").into_response();
+    };
+    if !is_readings_path(&path) {
+        return (StatusCode::BAD_REQUEST, "Not a readings path").into_response();
+    }
+    match delta::fetch(&state.endpoint, peer, &path, &held).await {
+        Ok(rows) => rows.into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
 }
 
 /// Response from PUT /blobs/{path}
@@ -84,6 +134,8 @@ pub fn router(state: Arc<AppState>) -> axum::Router {
         )
         .route("/status", get(status))
         .route("/path-index", get(path_index))
+        .route("/differing", get(differing))
+        .route("/delta/{*path}", post(fetch_delta))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)) // 64MB — Parquet archives can be large for dense regions
         .with_state(state)
 }

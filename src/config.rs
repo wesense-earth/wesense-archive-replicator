@@ -47,6 +47,8 @@ pub struct Config {
     /// Store scope — which country/subdivision archives to download.
     /// Default "*/*" = replicate all. Set to specific patterns to limit.
     pub guardian_scope: Vec<ScopePattern>,
+    /// Base URL of the local storage broker, which reads and writes the Parquet files.
+    pub broker_url: String,
     /// OrbitDB HTTP API URL for peer discovery.
     pub orbitdb_url: String,
     /// Public address to announce to other peers (IP or hostname).
@@ -96,6 +98,14 @@ impl Config {
             orbitdb_url: {
                 let url = std::env::var("ORBITDB_URL")
                     .unwrap_or_else(|_| "http://wesense-orbitdb:5200".to_string());
+                if std::env::var("TLS_ENABLED").map(|v| v.to_lowercase() == "true").unwrap_or(false) {
+                    url.replace("http://", "https://")
+                } else {
+                    url
+                }
+            },
+            broker_url: {
+                let url = std::env::var("BROKER_URL").unwrap_or_default();
                 if std::env::var("TLS_ENABLED").map(|v| v.to_lowercase() == "true").unwrap_or(false) {
                     url.replace("http://", "https://")
                 } else {

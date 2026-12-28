@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 
@@ -24,6 +25,7 @@ pub struct IndexEntry {
 pub struct PathIndex {
     entries: RwLock<BTreeMap<String, IndexEntry>>,
     path: PathBuf,
+    dirty: AtomicBool,
 }
 
 impl PathIndex {
@@ -44,6 +46,7 @@ impl PathIndex {
         Ok(Self {
             entries: RwLock::new(entries),
             path,
+            dirty: AtomicBool::new(false),
         })
     }
 
@@ -56,8 +59,28 @@ impl PathIndex {
             entries.insert(logical_path.to_string(), entry);
         }
 
-        self.persist().await?;
+        self.dirty.store(true, Ordering::Release);
         debug!(path = logical_path, "Index entry updated");
+        Ok(())
+    }
+
+    pub async fn remove(&self, paths: &[String]) {
+        let mut entries = self.entries.write().await;
+        for path in paths {
+            entries.remove(path);
+        }
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    /// Write the index to disk if it changed. Called every few seconds rather than
+    /// on each insert: the file holds every path and is tens of megabytes.
+    pub async fn flush(&self) -> Result<()> {
+        if self.dirty.swap(false, Ordering::AcqRel) {
+            if let Err(e) = self.persist().await {
+                self.dirty.store(true, Ordering::Release);
+                return Err(e);
+            }
+        }
         Ok(())
     }
 
