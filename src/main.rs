@@ -5,6 +5,7 @@
 
 mod api;
 mod config;
+mod delta;
 mod discovery;
 mod gossip;
 mod index;
@@ -169,7 +170,18 @@ async fn main() -> Result<()> {
 
     // 9. Wire protocols into the router
     let endpoint_for_discovery = endpoint.clone();
+    anyhow::ensure!(
+        !config.broker_url.is_empty(),
+        "BROKER_URL is not set; point it at the local storage broker (see docker-compose.yml)"
+    );
+    let broker = Arc::new(delta::Broker::new(
+        config.broker_url.clone(),
+        discovery::build_http_client(&config).await?,
+    ));
+    let differing = Arc::new(delta::Differing::default());
+    let endpoint_for_delta = endpoint.clone();
     let router = Router::builder(endpoint)
+        .accept(delta::ALPN, delta::DeltaProtocol { broker })
         .accept(iroh_blobs::ALPN, blobs_protocol)
         .accept(iroh_gossip::ALPN, gossip_raw)
         .spawn();
@@ -190,8 +202,19 @@ async fn main() -> Result<()> {
         Arc::clone(&index),
         Arc::clone(&config),
         Arc::clone(&stats),
+        Arc::clone(&differing),
     );
     tokio::spawn(replicator.run(fetch_rx));
+
+    let flushed = Arc::clone(&index);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            if let Err(e) = flushed.flush().await {
+                warn!(error = %e, "Failed to write the path index");
+            }
+        }
+    });
 
     // 12. Spawn periodic catch-up (every 15 minutes)
     gossip_handle.spawn_periodic_catchup(900);
@@ -210,8 +233,10 @@ async fn main() -> Result<()> {
     // Note: HTTP reconciliation removed — catch-up now handled by gossip
     // NeighborUp re-announcements (see gossip.rs). No HTTP port exposure needed.
     let app_state = Arc::new(AppState {
+        differing,
+        endpoint: endpoint_for_delta,
         store: Arc::clone(&blob_store),
-        index,
+        index: Arc::clone(&index),
         gossip: gossip_handle,
         node_id: node_id_str.clone(),
         config: Arc::clone(&config),
@@ -263,6 +288,7 @@ async fn main() -> Result<()> {
     }
 
     info!("Sidecar shutting down");
+    index.flush().await.context("Failed to write the path index")?;
 
     // Shutting the router down also closes the blob store, which commits to disk
     // in the background, so a second close here would only fail.
